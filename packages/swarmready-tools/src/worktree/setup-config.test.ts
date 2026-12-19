@@ -456,6 +456,14 @@ void test("sanitizes userinfo and control characters from diagnostics", () => {
   const longSanitized = sanitizeDiagnostic("a".repeat(200_000) + " https://u:p@h");
   assert.ok(!longSanitized.includes("u:p"));
   assert.match(longSanitized, /<redacted-url>/u);
+
+  // Regression: hasUserinfo must stay linear on long colon runs after "://".
+  const colonSanitized = sanitizeDiagnostic("://" + ":".repeat(200_000));
+  assert.ok(colonSanitized.startsWith("://"));
+
+  // ANSI escape sequences are stripped before returning diagnostics (X8).
+  const ansiClean = sanitizeDiagnostic("\u001b[31mbad\u001b[0m value");
+  assert.equal(ansiClean, "bad value");
 });
 
 void test("loadSetupConfig rejects symlink, directory, oversize, writable, hardlink, malformed JSON, and invalid UTF-8", (t) => {
