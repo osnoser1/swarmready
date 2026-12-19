@@ -784,3 +784,100 @@ void test("F2 kills delta mutants D1, D2, D6, and D7", async (t) => {
   assert.equal(rD6.reason, "setup-source-invalid");
   assert.match(rD6.detail, /Cannot verify Git index entries/iu);
 });
+
+void test("final-review: blocks <symlink>/.. lexical collapse escapes in source and target", async (t) => {
+  const dir = makeTempDir(t, "preflight-sym-dotdot-");
+  const { primary, target } = createRepoWithWorktree(dir);
+  const outsideSub = join(dir, "outside", "sub");
+  mkdirSync(outsideSub, { recursive: true });
+  writeFileSync(join(dir, "outside", "secret.env"), "SECRET=outside\n");
+  writeFileSync(join(primary, "secret.env"), "SAFE=primary\n");
+  symlinkSync(outsideSub, join(primary, "esc"));
+  symlinkSync("esc/../secret.env", join(primary, "sneaky"));
+
+  const copyConfig = makeConfig({
+    steps: [
+      {
+        kind: "copy",
+        id: "copy-sneaky",
+        from: "primary",
+        paths: ["sneaky"],
+        existing: "overwrite",
+        missing: "fail",
+      },
+    ],
+  });
+  const rSrc = await preflightSetup({ config: copyConfig, source: primary, target });
+  assert.equal(rSrc.ok, false);
+  assert.equal(rSrc.reason, "setup-symlink-escape");
+
+  // Also test absolute symlink heading through primary/esc/../secret.env.
+  symlinkSync(primary + "/esc/../secret.env", join(primary, "sneaky-abs"));
+  const copyAbsConfig = makeConfig({
+    steps: [
+      {
+        kind: "copy",
+        id: "copy-sneaky-abs",
+        from: "primary",
+        paths: ["sneaky-abs"],
+        existing: "overwrite",
+        missing: "fail",
+      },
+    ],
+  });
+  const rSrcAbs = await preflightSetup({ config: copyAbsConfig, source: primary, target });
+  assert.equal(rSrcAbs.ok, false);
+  assert.equal(rSrcAbs.reason, "setup-symlink-escape");
+
+  // Also test target canonicalization: <dir>/to-tmp-sub -> /tmp/.../inner, target = to-tmp-sub/../wt.
+  const tmpRoot = mkdtempSync("/tmp/sr-preflight-sub-");
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const tmpInner = join(tmpRoot, "inner");
+  const tmpWt = join(tmpRoot, "wt");
+  mkdirSync(tmpInner, { recursive: true });
+  mkdirSync(tmpWt, { recursive: true });
+  symlinkSync(tmpInner, join(dir, "to-tmp-sub"));
+  const rTmp = await preflightSetup({
+    config: makeConfig({ steps: [] }),
+    source: primary,
+    target: dir + "/to-tmp-sub/../wt",
+  });
+  assert.equal(rTmp.ok, false);
+  assert.equal(rTmp.reason, "setup-target-tmp");
+
+  // Same via symlink target string "to-tmp-sub/../wt".
+  symlinkSync("to-tmp-sub/../wt", join(dir, "sneaky-target"));
+  const rTmpLink = await preflightSetup({
+    config: makeConfig({ steps: [] }),
+    source: primary,
+    target: join(dir, "sneaky-target"),
+  });
+  assert.equal(rTmpLink.ok, false);
+  assert.equal(rTmpLink.reason, "setup-target-tmp");
+});
+
+void test("final-review: fails closed on --separate-git-dir holder/.git with empty index", async (t) => {
+  const dir = makeTempDir(t, "preflight-empty-idx-");
+  const holder = join(dir, "holder");
+  const work = join(dir, "work");
+  const wt = join(dir, "wt-empty");
+  mkdirSync(holder, { recursive: true });
+  execFileSync("git", [
+    "init",
+    "-q",
+    "-b",
+    "main",
+    "--separate-git-dir",
+    join(holder, ".git"),
+    work,
+  ]);
+  execFileSync("git", ["-C", work, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", work, "config", "user.email", "fixture@localhost"]);
+  execFileSync("git", ["-C", work, "commit", "-q", "--allow-empty", "-m", "empty"]);
+  execFileSync("git", ["-C", work, "worktree", "add", "-q", "-b", "wt-empty", wt, "HEAD"]);
+
+  const res = await preflightSetup({ config: makeConfig({ steps: [] }), target: wt });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "setup-source-invalid");
+  assert.match(res.detail, /separate-git-dir/iu);
+});

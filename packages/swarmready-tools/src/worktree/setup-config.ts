@@ -150,7 +150,7 @@ export interface LoadSetupConfigOptions {
 const forbiddenObjectKeys = new Set(["__proto__", "constructor", "prototype"]);
 const controlChars = /[\p{Cc}]/u;
 const safeIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u;
-const urlWithUserinfo = /[a-z][a-z0-9+.-]*:\/\/[^/\s?#]*@[^\s]*/giu;
+const urlWithUserinfo = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^/\s?#]*@[^\s]*/giu;
 
 const rootKeys = new Set([
   "version",

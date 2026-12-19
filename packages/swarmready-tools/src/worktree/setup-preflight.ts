@@ -129,9 +129,8 @@ export function canonicalizePath(
   if (!isValidAbsPath(input)) {
     return { ok: false, code: "EINVAL", detail: "path must be absolute without control chars" };
   }
-  const normalized = normalizeDirPath(input);
   let cur = "/";
-  const queue = normalized === "/" ? [] : normalized.slice(1).split("/");
+  const queue = input === "/" ? [] : input.slice(1).split("/");
   let hops = 0;
   while (queue.length > 0) {
     const seg = queue.shift() as string;
@@ -163,11 +162,12 @@ export function canonicalizePath(
       if (target === "" || target.includes("\0")) {
         return { ok: false, code: "EINVAL", detail: "invalid symlink target" };
       }
-      const nextResolved = isAbsolute(target)
-        ? normalizeDirPath(target)
-        : normalizeDirPath(resolve(cur, target));
-      cur = "/";
-      queue.unshift(...(nextResolved === "/" ? [] : nextResolved.slice(1).split("/")));
+      if (isAbsolute(target)) {
+        cur = "/";
+        queue.unshift(...(target === "/" ? [] : target.slice(1).split("/")));
+      } else {
+        queue.unshift(...target.split("/"));
+      }
     } else {
       cur = next;
     }
@@ -375,7 +375,11 @@ function resolveInsidePrimary(
       continue;
     }
     const next = cur === "/" ? "/" + seg : cur + "/" + seg;
-    if (!insideRoot(next, canonicalPrimary)) {
+    if (
+      !insideRoot(next, canonicalPrimary) &&
+      next !== canonicalPrimary &&
+      !insideRoot(canonicalPrimary, next)
+    ) {
       return { status: "escape", detail: "source path resolves outside primary checkout" };
     }
     let st: BigIntStats;
@@ -402,18 +406,12 @@ function resolveInsidePrimary(
       if (linkTarget === "" || linkTarget.includes("\0")) {
         return { status: "escape", detail: "source symlink target is invalid" };
       }
-      const resolvedTarget = isAbsolute(linkTarget)
-        ? normalizeDirPath(linkTarget)
-        : normalizeDirPath(resolve(cur, linkTarget));
-      if (!insideRoot(resolvedTarget, canonicalPrimary)) {
-        return {
-          status: "escape",
-          detail: "source symlink escapes primary checkout",
-        };
+      if (isAbsolute(linkTarget)) {
+        cur = "/";
+        queue.unshift(...(linkTarget === "/" ? [] : linkTarget.slice(1).split("/")));
+      } else {
+        queue.unshift(...linkTarget.split("/"));
       }
-      const relTarget = resolvedTarget.slice(canonicalPrimary.length + 1);
-      cur = canonicalPrimary;
-      queue.unshift(...relTarget.split("/"));
     } else {
       cur = next;
     }
@@ -530,8 +528,8 @@ function isOwnLinkedWorktree(
   if (match === null) return false;
   const rawAdminPath = match[1] as string;
   const resolvedAdmin = isAbsolute(rawAdminPath)
-    ? normalizeDirPath(rawAdminPath)
-    : normalizeDirPath(resolve(canonicalTarget, rawAdminPath));
+    ? rawAdminPath
+    : canonicalTarget + "/" + rawAdminPath;
   if (!isValidAbsPath(resolvedAdmin)) return false;
   const adminCanon = canonicalizePath(resolvedAdmin);
   if (!adminCanon.ok) return false;
@@ -554,9 +552,7 @@ function isOwnLinkedWorktree(
     return false;
   }
   if (backText === "" || backText.includes("\0") || controlChars.test(backText)) return false;
-  const backResolved = isAbsolute(backText)
-    ? normalizeDirPath(backText)
-    : normalizeDirPath(resolve(canonicalAdmin, backText));
+  const backResolved = isAbsolute(backText) ? backText : canonicalAdmin + "/" + backText;
   const backCanon = canonicalizePath(backResolved);
   return backCanon.ok && backCanon.canonical === targetDotGit;
 }
@@ -1161,7 +1157,7 @@ export async function preflightSetup(
     // Git reports the parent of a --separate-git-dir named ".git" as the main
     // worktree even though that holder directory has no tracked checkout files.
     const indexCheck = verifyPrimaryMatchesCommonIndex(canonicalCommonDir, canonicalPrimary);
-    if (indexCheck === "all-missing") {
+    if (indexCheck === "all-missing" || indexCheck === "no-entries") {
       return fail(
         "setup-source-invalid",
         "Parent of Git common directory " +

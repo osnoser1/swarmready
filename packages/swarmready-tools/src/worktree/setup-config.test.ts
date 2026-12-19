@@ -451,6 +451,11 @@ void test("sanitizes userinfo and control characters from diagnostics", () => {
   const res = parseSetupConfig(withUserinfoCmd);
   assert.equal(res.ok, false);
   assert.ok(!res.detail.includes("token"));
+
+  // Regression: urlWithUserinfo must stay linear on long scheme-like prefixes (no O(n^2) backtracking).
+  const longSanitized = sanitizeDiagnostic("a".repeat(200_000) + " https://u:p@h");
+  assert.ok(!longSanitized.includes("u:p"));
+  assert.match(longSanitized, /<redacted-url>/u);
 });
 
 void test("loadSetupConfig rejects symlink, directory, oversize, writable, hardlink, malformed JSON, and invalid UTF-8", (t) => {
